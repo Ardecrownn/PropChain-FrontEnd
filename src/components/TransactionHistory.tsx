@@ -4,6 +4,8 @@ import { logger } from '@/utils/logger';
 import React, { useState, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useTransactionHistory } from '@/hooks/useTransactionQuery';
+import { useWorkerTransactionFilter } from '@/hooks/useWorkerTransactionFilter';
+import type { FilterCriteria } from '@/hooks/useWorkerTransactionFilter';
 import type { Transaction, TransactionType, TransactionStatus } from '@/store/transactionStore';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
@@ -48,7 +50,7 @@ const isTransactionStatus = (value: string): value is TransactionStatus =>
 
 export const TransactionHistory: React.FC = () => {
   const { t } = useTranslation('common');
-  const { transactions, getTransactionsByType, isLoading, error, refetch } = useTransactionHistory();
+  const { transactions, isLoading, error, refetch } = useTransactionHistory();
 
   const [searchTerm, setSearchTerm] = useState('');
   const [typeFilter, setTypeFilter] = useState<TransactionType | 'all'>('all');
@@ -70,64 +72,45 @@ export const TransactionHistory: React.FC = () => {
   const [showDetailsModal, setShowDetailsModal] = useState(false);
   const [activeTab, setActiveTab] = useState<'list' | 'analytics'>('list');
 
-  const filteredTransactions = useMemo(() => {
-    let filtered = transactions;
+  /**
+   * Build the filter criteria object.  The worker hook will compare this
+   * object by value via `useDeferredValue` so expensive re-renders are
+   * deferred until the browser is idle between frames.
+   */
+  const filterCriteria = useMemo<FilterCriteria>(
+    () => ({
+      typeFilter,
+      statusFilter,
+      propertyFilter,
+      amountRange,
+      gasPriceRange,
+      dateFrom: dateRange.from ? dateRange.from.getTime() : null,
+      dateTo: dateRange.to ? dateRange.to.getTime() : null,
+      searchTerm,
+      sortBy,
+      sortOrder,
+    }),
+    [
+      typeFilter,
+      statusFilter,
+      propertyFilter,
+      amountRange,
+      gasPriceRange,
+      dateRange,
+      searchTerm,
+      sortBy,
+      sortOrder,
+    ],
+  );
 
-    if (typeFilter !== 'all') {
-      filtered = getTransactionsByType(typeFilter);
-    }
-
-    if (statusFilter !== 'all') {
-      filtered = filtered.filter(tx => tx.status === statusFilter);
-    }
-
-    if (propertyFilter) {
-      filtered = filtered.filter(tx => tx.propertyId?.toLowerCase().includes(propertyFilter.toLowerCase()));
-    }
-
-    if (amountRange[0] > 0 || amountRange[1] < 1000000) {
-      filtered = filtered.filter(tx => {
-        const value = parseFloat(tx.value || '0');
-        return value >= amountRange[0] && value <= amountRange[1];
-      });
-    }
-
-    if (gasPriceRange[0] > 0 || gasPriceRange[1] < 100) {
-      filtered = filtered.filter(tx => {
-        const gasPrice = parseFloat(tx.gasPrice || '0');
-        return gasPrice >= gasPriceRange[0] && gasPrice <= gasPriceRange[1];
-      });
-    }
-
-    if (dateRange.from) {
-      filtered = filtered.filter(tx => tx.timestamp >= dateRange.from!.getTime());
-    }
-
-    if (dateRange.to) {
-      filtered = filtered.filter(tx => tx.timestamp <= dateRange.to!.getTime());
-    }
-
-    if (searchTerm) {
-      filtered = filtered.filter(tx =>
-        tx.hash.toLowerCase().includes(searchTerm.toLowerCase()) ||
-        tx.description?.toLowerCase().includes(searchTerm.toLowerCase()) ||
-        tx.from.toLowerCase().includes(searchTerm.toLowerCase()) ||
-        tx.to?.toLowerCase().includes(searchTerm.toLowerCase())
-      );
-    }
-
-    return filtered.sort((a, b) => {
-      let comparison = 0;
-      if (sortBy === 'timestamp') {
-        comparison = a.timestamp - b.timestamp;
-      } else if (sortBy === 'value') {
-        comparison = parseFloat(a.value || '0') - parseFloat(b.value || '0');
-      } else if (sortBy === 'gasUsed') {
-        comparison = parseFloat(a.gasUsed || '0') - parseFloat(b.gasUsed || '0');
-      }
-      return sortOrder === 'asc' ? comparison : -comparison;
-    });
-  }, [transactions, typeFilter, statusFilter, searchTerm, dateRange, getTransactionsByType, propertyFilter, amountRange, gasPriceRange, sortBy, sortOrder]);
+  /**
+   * Offload heavy filter + sort to a Web Worker (falls back to synchronous
+   * computation when the dataset is ≤ 500 records or in SSR contexts).
+   */
+  const { filtered: filteredTransactions, isFiltering } = useWorkerTransactionFilter({
+    transactions,
+    criteria: filterCriteria,
+  });
 
   const paginatedTransactions = useMemo(() => {
     const startIndex = (currentPage - 1) * itemsPerPage;
@@ -272,7 +255,7 @@ export const TransactionHistory: React.FC = () => {
     }
   };
 
-  const rowsToRender = isLoading ? [] : paginatedTransactions;
+  const rowsToRender = (isLoading || isFiltering) ? [] : paginatedTransactions;
 
   return (
     <Card className="w-full" data-testid="transaction-list">
@@ -280,7 +263,7 @@ export const TransactionHistory: React.FC = () => {
         <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
           <CardTitle className="flex items-center gap-2">
             {t('transactions.transactionHistory')}
-            <Badge variant="secondary">{isLoading ? '…' : filteredTransactions.length}</Badge>
+            <Badge variant="secondary">{(isLoading || isFiltering) ? '…' : filteredTransactions.length}</Badge>
           </CardTitle>
           <div className="flex flex-wrap gap-2">
             <Tabs value={activeTab} onValueChange={(v) => setActiveTab(v as 'list' | 'analytics')} className="w-auto">
@@ -493,7 +476,7 @@ export const TransactionHistory: React.FC = () => {
               </div>
             )}
         {/* Transaction Table */}
-        {isLoading ? (
+        {(isLoading || isFiltering) ? (
           <TableSkeleton rows={8} columns={6} showHeader={true} />
         ) : (
           <div className="max-h-96 overflow-y-auto rounded-lg border border-border">
@@ -582,7 +565,7 @@ export const TransactionHistory: React.FC = () => {
                     </TableRow>
                   </TableHeader>
                   <TableBody>
-                    {isLoading ? (
+                    {(isLoading || isFiltering) ? (
                       Array.from({ length: 8 }).map((_, i) => (
                         <TableRow key={i}>
                           <TableCell><Skeleton className="h-4 w-24" /></TableCell>
@@ -657,7 +640,7 @@ export const TransactionHistory: React.FC = () => {
             </div>
 
             {/* Pagination */}
-            {!isLoading && filteredTransactions.length > 0 && totalPages > 1 && (
+            {!isLoading && !isFiltering && filteredTransactions.length > 0 && totalPages > 1 && (
               <div className="flex justify-center">
                 <Pagination>
                   <PaginationContent>
@@ -711,7 +694,7 @@ export const TransactionHistory: React.FC = () => {
               </div>
             )}
 
-            {!isLoading && filteredTransactions.length > 0 && (
+            {!isLoading && !isFiltering && filteredTransactions.length > 0 && (
               <div className="pt-4 border-t">
                 <div className="flex flex-col sm:flex-row justify-between gap-2 text-sm text-muted-foreground">
                   <span>{t('transactions.totalTransactions')}: {filteredTransactions.length}</span>
