@@ -16,6 +16,8 @@ import { DomainWarningBanner } from "@/components/DomainWarningBanner";
 import { useEffect } from "react";
 import { ThemeProvider } from "@/components/ThemeProvider";
 import { GlobalThemeToggle } from "@/components/GlobalThemeToggle";
+import { ErrorBoundary } from "@/components/ErrorBoundary";
+import { usePathname } from "next/navigation";
 
 interface ClientProvidersProps {
   children: React.ReactNode;
@@ -48,6 +50,8 @@ const OnboardingTour = dynamic(
 
 export function ClientProviders({ children }: ClientProvidersProps) {
   const { startOnboarding, hasCompletedOnboarding } = useOnboardingStore();
+  // Reset the root error boundary whenever the user navigates to a new route
+  const pathname = usePathname();
 
   useEffect(() => {
     // Automatically start onboarding for new users after a short delay
@@ -65,22 +69,30 @@ export function ClientProviders({ children }: ClientProvidersProps) {
       <WagmiProvider config={config}>
         <QueryProvider>
           <ChainAwareProvider>
-            {/* aria-live region: announces loading, offline, and notification changes to screen readers */}
-            <div aria-live="polite" aria-atomic="false" className="sr-only" id="app-status-announcer" />
-            <LoadingProgressBar />
-            <PerformanceMonitor />
-            <ServiceWorkerRegistration />
-            {/* role="status" on OfflineIndicator is handled within the component; wrapper ensures it is in the a11y tree */}
-            <OfflineIndicator />
-            <DomainWarningBanner />
-            {children}
-            <GlobalThemeToggle />
-            <TransactionMonitor />
-            <NotificationSystem />
-            <Toaster />
-            <FloatingComparisonBar />
-            <MobileBottomNavigation />
-            <OnboardingTour />
+            {/*
+             * Root ErrorBoundary — catches any uncaught render error in the
+             * entire client tree and shows a friendly recovery UI.
+             * The `key` prop resets the boundary automatically on route change,
+             * so navigating away from an errored page always produces a clean slate.
+             */}
+            <ErrorBoundary key={pathname}>
+              {/* aria-live region: announces loading, offline, and notification changes to screen readers */}
+              <div aria-live="polite" aria-atomic="false" className="sr-only" id="app-status-announcer" />
+              <LoadingProgressBar />
+              <PerformanceMonitor />
+              <ServiceWorkerRegistration />
+              {/* role="status" on OfflineIndicator is handled within the component; wrapper ensures it is in the a11y tree */}
+              <OfflineIndicator />
+              <DomainWarningBanner />
+              {children}
+              <GlobalThemeToggle />
+              <TransactionMonitor />
+              <NotificationSystem />
+              <Toaster />
+              <FloatingComparisonBar />
+              <MobileBottomNavigation />
+              <OnboardingTour />
+            </ErrorBoundary>
           </ChainAwareProvider>
         </QueryProvider>
       </WagmiProvider>
