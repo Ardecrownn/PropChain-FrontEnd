@@ -31,11 +31,12 @@ interface ErrorBoundaryState {
  *
  * - Catches any uncaught render/lifecycle error below it in the tree.
  * - Renders a friendly fallback UI with Retry and Go Home actions.
- * - In development mode the full stack trace is shown; in production only a
+ * - In development the full stack trace is shown; in production only a
  *   user-friendly message is displayed.
- * - Logs every caught error via the structured logger.
- * - Resets automatically when the user navigates away (via key prop on the
- *   parent route — see usage in ClientProviders).
+ * - Logs every caught error via the structured logger and optionally reports
+ *   it to /api/errors for server-side monitoring.
+ * - Resets automatically when the user navigates away (via key prop change —
+ *   see ClientProviders where key={pathname} is applied).
  */
 export class ErrorBoundary extends Component<
   ErrorBoundaryProps,
@@ -70,12 +71,43 @@ export class ErrorBoundary extends Component<
       componentStack: errorInfo.componentStack,
     });
 
-    // Report to console in development so DevTools shows it too
+    // Always surface to DevTools in development
     if (process.env.NODE_ENV === "development") {
-      console.error("ErrorBoundary caught:", error, errorInfo);
+      console.error("[ErrorBoundary] Caught error:", error);
+      console.error("[ErrorBoundary] Component stack:", errorInfo.componentStack);
     }
 
+    // Report to server-side monitoring endpoint
+    this.reportError(error, errorInfo);
+
     this.props.onError?.(error, errorInfo);
+  }
+
+  // ── Error Reporting ────────────────────────────────────────────────────────
+
+  private reportError(error: Error, errorInfo: ErrorInfo): void {
+    if (typeof window === "undefined") return;
+
+    fetch("/api/errors", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        errorId: `root-boundary-${Date.now()}`,
+        category: "UI",
+        severity: "high",
+        message: error.message,
+        userAgent: window.navigator.userAgent,
+        url: window.location.href,
+        timestamp: new Date().toISOString(),
+        context: {
+          boundary: "RootErrorBoundary",
+          stack: error.stack,
+          componentStack: errorInfo.componentStack,
+        },
+      }),
+    }).catch((reportErr) => {
+      logger.error("[ErrorBoundary] Failed to report error:", reportErr);
+    });
   }
 
   // ── Actions ────────────────────────────────────────────────────────────────
@@ -90,7 +122,6 @@ export class ErrorBoundary extends Component<
   };
 
   private handleGoHome = (): void => {
-    // Reset state then navigate — works without router import in a class component
     this.setState(
       { hasError: false, error: null, errorInfo: null, retryCount: 0 },
       () => {
@@ -141,7 +172,7 @@ export class ErrorBoundary extends Component<
           {/* User-facing message */}
           <p className="text-gray-600 dark:text-gray-300 mb-2">
             {isDev
-              ? error?.message ?? "An unexpected error occurred."
+              ? (error?.message ?? "An unexpected error occurred.")
               : "An unexpected error occurred. Our team has been notified."}
           </p>
 
